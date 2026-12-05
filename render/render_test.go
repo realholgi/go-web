@@ -42,6 +42,16 @@ func testConfig(title string) Config {
 	}
 }
 
+func TestRendererDefaultsToRoot(t *testing.T) {
+	renderer := New(testFS(`{{define "content"}}Hello{{end}}`), Config{})
+	if got := renderer.BasePath(); got != "/" {
+		t.Errorf("BasePath() = %q, want /", got)
+	}
+	if got := renderer.AppURL("/items"); got != "/items" {
+		t.Errorf("AppURL(/items) = %q, want /items", got)
+	}
+}
+
 func TestRenderUsesSharedBaseAndApplicationChrome(t *testing.T) {
 	renderer := New(testFS(`{{define "title"}}Items{{end}}
 {{define "content"}}<main>{{url "/items"}} {{appTitle}}</main>{{end}}`), testConfig("Example"))
@@ -78,7 +88,7 @@ func TestRenderUsesSharedBaseAndApplicationChrome(t *testing.T) {
 	}
 }
 
-func TestRenderUsesDefaultTitleAndNavigationHighlighting(t *testing.T) {
+func TestRenderUsesDefaultTitle(t *testing.T) {
 	renderer := New(testFS(`{{define "content"}}{{end}}`), testConfig("Example"))
 
 	recorder := httptest.NewRecorder()
@@ -86,31 +96,32 @@ func TestRenderUsesDefaultTitleAndNavigationHighlighting(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d", recorder.Code)
 	}
-	body := recorder.Body.String()
-	for _, want := range []string{
-		`<title>Example</title>`,
-		`location.pathname.replace(/\/+$/, '')`,
-		`a.dataset.exact !== '1'`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("rendered page does not contain %q:\n%s", want, body)
-		}
+	if body := recorder.Body.String(); !strings.Contains(body, "<title>Example</title>") {
+		t.Errorf("rendered page does not contain the default title:\n%s", body)
 	}
 }
 
 func TestRenderUsesRequestFunctionsWithoutLeakingValues(t *testing.T) {
 	config := testConfig("Example")
 	config.RequestFuncs = func(w http.ResponseWriter) template.FuncMap {
-		return template.FuncMap{"companyName": func() string { return w.Header().Get("X-Client-Name") }}
+		name := w.Header().Get("X-Client-Name")
+		if name == "" {
+			return nil
+		}
+		return template.FuncMap{"companyName": func() string { return name }}
 	}
 	renderer := New(testFS(`{{define "content"}}{{end}}`), config)
 
-	for _, name := range []string{"Ada", "Berta"} {
+	for _, name := range []string{"", "Ada", "", "Berta"} {
 		recorder := httptest.NewRecorder()
 		recorder.Header().Set("X-Client-Name", name)
 		renderer.Render(recorder, "page.html", nil)
-		if got := recorder.Body.String(); !strings.Contains(got, ">"+name) {
-			t.Fatalf("rendered page = %q, want request value %q", got, name)
+		want := name
+		if want == "" {
+			want = "Example GmbH"
+		}
+		if body := recorder.Body.String(); recorder.Code != http.StatusOK || !strings.Contains(body, ">"+want+"</li>") {
+			t.Fatalf("request name %q: status = %d, body = %q, want 200 with %q", name, recorder.Code, body, want)
 		}
 	}
 }

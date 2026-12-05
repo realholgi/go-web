@@ -37,7 +37,7 @@ type Renderer struct {
 func New(templateFS fs.FS, cfg Config) *Renderer {
 	return &Renderer{
 		templateFS:   templateFS,
-		basePath:     cfg.BasePath,
+		basePath:     basepath.New(cfg.BasePath.BasePath, cfg.BasePath.RootTrailingSlash),
 		funcs:        cloneFuncs(cfg.Funcs),
 		requestFuncs: cfg.RequestFuncs,
 	}
@@ -74,14 +74,13 @@ func (r *Renderer) Render(w http.ResponseWriter, name string, data any) {
 	cached := cachedValue.(*template.Template)
 
 	if r.requestFuncs != nil {
-		if funcs := r.requestFuncs(w); len(funcs) > 0 {
-			clone, err := cached.Clone()
-			if err != nil {
-				serverError(w, err, "render clone "+name)
-				return
-			}
-			cached = clone.Funcs(funcs)
+		// Executing the cached template would prevent later requests from cloning it.
+		clone, err := cached.Clone()
+		if err != nil {
+			serverError(w, err, "render clone "+name)
+			return
 		}
+		cached = clone.Funcs(r.requestFuncs(w))
 	}
 
 	var buf bytes.Buffer

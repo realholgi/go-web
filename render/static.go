@@ -19,13 +19,14 @@ var sharedStaticFS = func() fs.FS {
 }()
 
 // StaticHandler serves application assets from appFS and shared assets embedded
-// below render/static. appFS must contain a static directory.
+// below render/static. appFS must contain a static directory, and regular
+// files served from it must implement io.Seeker.
 func StaticHandler(appFS fs.FS) http.Handler {
 	appStaticFS, err := fs.Sub(appFS, "static")
 	if err != nil {
 		panic(err)
 	}
-	return http.FileServer(http.FS(overlayFS{appStaticFS, sharedStaticFS}))
+	return http.FileServerFS(overlayFS{appStaticFS, sharedStaticFS})
 }
 
 type overlayFS []fs.FS

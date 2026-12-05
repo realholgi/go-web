@@ -54,9 +54,12 @@ thead.table-dark th { background-color: var(--brand); }
 <script>
 (function () {
   var path = location.pathname.replace(/\/+$/, '');
-  document.querySelectorAll('.navbar-nav .nav-link').forEach(function (a) {
-    var href = a.getAttribute('href').replace(/\/+$/, '');
-    var active = href === path || (a.dataset.exact !== '1' && href !== '' && path.startsWith(href + '/'));
+  document.querySelectorAll('.navbar-nav a.nav-link[href]').forEach(function (a) {
+    if (a.origin !== location.origin) return;
+    var href = a.pathname.replace(/\/+$/, '');
+    var current = href === path;
+    if (current) a.setAttribute('aria-current', 'page');
+    var active = current || (a.dataset.exact !== '1' && href !== '' && path.startsWith(href + '/'));
     if (active) a.classList.add('active');
   });
 }());

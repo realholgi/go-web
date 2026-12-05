@@ -135,6 +135,14 @@ func home(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+In `templates/home.html`, put the page body inside the `content` block:
+
+```html
+{{define "content"}}
+<main>Hello from the example.</main>
+{{end}}
+```
+
 `RequestFuncs` can provide response-specific template functions. They replace
 functions of the same name while rendering without mutating the cached template.
 The renderer supplies `url`, which turns an application-relative target into a
@@ -151,8 +159,9 @@ app.Handle(
 )
 ```
 
-`appFS` must contain a `static` directory. Application files take precedence
-over the shared assets embedded below `render/static`.
+`appFS` must contain a `static` directory, and the files it serves must
+implement `io.Seeker` (as they do with `embed.FS` or `os.DirFS`). Application
+files take precedence over the shared assets embedded below `render/static`.
 
 ## Dependencies
 
