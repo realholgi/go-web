@@ -23,7 +23,7 @@ go get github.com/realholgi/go-web
 ## Runnable example
 
 The example assembles a `ServeMux`, protects its state-changing route, then adds
-request logging and panic recovery:
+request logging and panic recovery. It listens only on `127.0.0.1:8080`:
 
 ```sh
 go run ./example
@@ -32,16 +32,16 @@ go run ./example
 In another terminal, verify the public route and the origin check:
 
 ```sh
-curl -i http://localhost:8080/
+curl -i http://127.0.0.1:8080/
 # HTTP/1.1 200 OK
 # ...
 # go-web example is running
 
-curl -i -X POST http://localhost:8080/settings
+curl -i -X POST http://127.0.0.1:8080/settings
 # HTTP/1.1 403 Forbidden
 
-curl -i -X POST -H 'Origin: http://localhost:8080' \
-  http://localhost:8080/settings
+curl -i -X POST -H 'Origin: http://127.0.0.1:8080' \
+  http://127.0.0.1:8080/settings
 # HTTP/1.1 204 No Content
 ```
 
@@ -49,11 +49,11 @@ The full source is [`example/main.go`](example/main.go):
 
 ```go
 mux := http.NewServeMux()
-mux.HandleFunc("GET /", home)
+mux.HandleFunc("GET /{$}", home)
 mux.HandleFunc("POST /settings", sameorigin.Require(updateSettings))
 
 handler := httpserver.WithRequestLoggingAndRecovery(mux)
-httpserver.Run(":8080", handler, "go-web-example")
+httpserver.Run("127.0.0.1:8080", handler, "go-web-example")
 ```
 
 `httpserver.NewServer` applies read-header, read, write, and idle timeouts.

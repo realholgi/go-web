@@ -10,11 +10,11 @@ import (
 
 func main() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", home)
+	mux.HandleFunc("GET /{$}", home)
 	mux.HandleFunc("POST /settings", sameorigin.Require(updateSettings))
 
 	handler := httpserver.WithRequestLoggingAndRecovery(mux)
-	httpserver.Run(":8080", handler, "go-web-example")
+	httpserver.Run("127.0.0.1:8080", handler, "go-web-example")
 }
 
 func home(w http.ResponseWriter, _ *http.Request) {
