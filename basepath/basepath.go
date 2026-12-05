@@ -3,6 +3,7 @@ package basepath
 
 import (
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 )
@@ -13,70 +14,121 @@ type Builder struct {
 	RootTrailingSlash bool
 }
 
-// New returns a Builder with a normalized base path.
+// New returns a Builder with a normalized, URL-escaped base path.
 func New(raw string, rootTrailingSlash bool) Builder {
-	return Builder{BasePath: Normalize(raw), RootTrailingSlash: rootTrailingSlash}
+	return Builder{BasePath: mountPath(raw), RootTrailingSlash: rootTrailingSlash}
 }
 
 // Normalize returns a clean, absolute base path.
 func Normalize(raw string) string {
-	if raw == "" {
-		return "/"
+	if !strings.HasPrefix(raw, "/") {
+		raw = "/" + raw
 	}
-	clean := path.Clean(raw)
-	if clean == "." {
-		return "/"
-	}
-	if !strings.HasPrefix(clean, "/") {
-		return "/" + clean
-	}
-	return clean
+	return path.Clean(raw)
 }
 
-// URL returns target prefixed with the application base path.
-func (b Builder) URL(target string) string {
-	target = Normalize(target)
-	if b.BasePath == "/" {
-		return target
-	}
-	if target == "/" {
-		if b.RootTrailingSlash {
-			return b.BasePath + "/"
+// mountPath canonicalizes literal segments before they become mux patterns.
+func mountPath(raw string) string {
+	segments := strings.Split(raw, "/")
+	n := 0
+	for _, segment := range segments {
+		if decoded, err := url.PathUnescape(segment); err == nil {
+			segment = decoded
 		}
-		return b.BasePath
+		switch segment {
+		case "", ".":
+		case "..":
+			if n > 0 {
+				n--
+			}
+		default:
+			segments[n] = url.PathEscape(segment)
+			n++
+		}
 	}
-	return b.BasePath + target
+	return "/" + strings.Join(segments[:n], "/")
+}
+
+// URL prefixes an application-relative target while preserving its query and fragment.
+func (b Builder) URL(target string) string {
+	var suffix string
+	if i := strings.IndexAny(target, "?#"); i >= 0 {
+		target, suffix = target[:i], target[i:]
+	}
+	clean := Normalize(target)
+	base := b.BasePath
+	if base == "/" {
+		base = ""
+	}
+	if clean == "/" {
+		if base != "" && !b.RootTrailingSlash {
+			clean = ""
+		}
+	} else if strings.HasSuffix(target, "/") {
+		clean += "/"
+	}
+	return base + clean + suffix
 }
 
 // Redirect redirects to an application-relative target.
-func (b Builder) Redirect(w http.ResponseWriter, r *http.Request, target string, code int) {
-	http.Redirect(w, r, b.URL(target), code)
+func (b Builder) Redirect(w http.ResponseWriter, _ *http.Request, target string, code int) {
+	// The path is already clean; http.Redirect can also clean a fragment.
+	w.Header().Set("Location", escapeNonASCII(b.URL(target)))
+	w.WriteHeader(code)
+}
+
+func escapeNonASCII(location string) string {
+	i := strings.IndexFunc(location, func(r rune) bool { return r >= 0x80 })
+	if i < 0 {
+		return location
+	}
+
+	const hex = "0123456789ABCDEF"
+	var escaped strings.Builder
+	escaped.Grow(len(location) + 2)
+	escaped.WriteString(location[:i])
+	for ; i < len(location); i++ {
+		c := location[i]
+		if c < 0x80 {
+			escaped.WriteByte(c)
+		} else {
+			escaped.WriteByte('%')
+			escaped.WriteByte(hex[c>>4])
+			escaped.WriteByte(hex[c&15])
+		}
+	}
+	return escaped.String()
 }
 
 // TrailingSlashRedirect redirects a bare base path to its trailing-slash form
 // while retaining the original query string.
 func TrailingSlashRedirect(basePath string) http.Handler {
-	target := Normalize(basePath) + "/"
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		location := target
-		if r.URL.RawQuery != "" {
-			location += "?" + r.URL.RawQuery
-		}
-		http.Redirect(w, r, location, http.StatusFound)
-	})
+	return slashRedirect(New(basePath, true).URL("/"), http.StatusFound)
 }
 
-// Mount serves app below basePath. bare handles requests to the base path
-// without its trailing slash; fallback handles paths outside the base path.
-// A nil handler leaves that route unregistered.
+func slashRedirect(target string, status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		location := target
+		if r.URL.ForceQuery || r.URL.RawQuery != "" {
+			location += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, location, status)
+	}
+}
+
+// Mount serves app below a literal base path, whose segments may be URL-escaped.
+// bare handles GET and HEAD without a trailing slash. Other methods (or all
+// methods if bare is nil) are redirected to the slash form. An optional
+// fallback handles paths outside the mount.
 func Mount(basePath string, app, bare, fallback http.Handler) http.Handler {
-	basePath = Normalize(basePath)
+	basePath = mountPath(basePath)
 	if basePath == "/" {
 		return app
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle(basePath+"/", http.StripPrefix(basePath, app))
+	mux.Handle(basePath+"/", stripMount(basePath, app))
+	mux.Handle(basePath, slashRedirect(basePath+"/", http.StatusTemporaryRedirect))
 	if bare != nil {
 		mux.Handle("GET "+basePath, bare)
 	}
@@ -84,4 +136,23 @@ func Mount(basePath string, app, bare, fallback http.Handler) http.Handler {
 		mux.Handle("/", fallback)
 	}
 	return mux
+}
+
+func stripMount(basePath string, app http.Handler) http.HandlerFunc {
+	prefix, _ := url.PathUnescape(basePath)
+	segments := strings.Count(basePath, "/")
+	return func(w http.ResponseWriter, r *http.Request) {
+		req, u := *r, *r.URL
+		if u.RawPath != "" {
+			// A matched segment can have more than one escaped spelling.
+			raw := u.EscapedPath()
+			for range segments {
+				raw = raw[strings.IndexByte(raw[1:], '/')+1:]
+			}
+			u.RawPath = raw
+		}
+		u.Path = strings.TrimPrefix(u.Path, prefix)
+		req.URL = &u
+		app.ServeHTTP(w, &req)
+	}
 }

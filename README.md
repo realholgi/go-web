@@ -88,7 +88,7 @@ application is mounted below a path:
 
 ```go
 app := http.NewServeMux()
-app.HandleFunc("GET /", home)
+app.HandleFunc("GET /{$}", home)
 
 handler := basepath.Mount(
 	"/app",
@@ -101,6 +101,8 @@ handler := basepath.Mount(
 `Mount` strips `/app` before dispatching to `app`. Pass the same base path to
 the renderer so its `url` function and `Redirect` method generate `/app/...`
 URLs.
+Base paths are literal paths, not route patterns; their segments may be
+URL-escaped.
 
 ## Templates and static assets
 
