@@ -5,6 +5,7 @@ package httpserver
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
@@ -16,25 +17,40 @@ type service struct {
 }
 
 func (s *service) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	listener, err := net.Listen("tcp", s.server.Addr)
+	if err != nil {
+		log.Printf("server: %v", err)
+		return true, 1
+	}
+	defer listener.Close()
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.server.Serve(listener) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-	go func() {
-		if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("server: %v", err)
-		}
-	}()
-	for request := range requests {
-		switch request.Cmd {
-		case svc.Stop, svc.Shutdown:
-			status <- svc.Status{State: svc.StopPending}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := s.server.Shutdown(ctx); err != nil {
-				log.Printf("shutdown: %v", err)
+	for {
+		select {
+		case err := <-serveErr:
+			if err != http.ErrServerClosed {
+				log.Printf("server: %v", err)
+				return true, 1
 			}
 			return false, 0
+		case request, ok := <-requests:
+			if !ok {
+				return false, 0
+			}
+			switch request.Cmd {
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := s.server.Shutdown(ctx); err != nil {
+					log.Printf("shutdown: %v", err)
+				}
+				return false, 0
+			}
 		}
 	}
-	return false, 0
 }
 
 // Run starts an HTTP server directly or through the Windows service manager.

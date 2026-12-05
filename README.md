@@ -60,6 +60,8 @@ httpserver.Run(":8080", handler, "go-web-example")
 `httpserver.Run` uses that configuration and runs directly on non-Windows
 platforms. On Windows, it detects the service manager and uses
 `go-web-example` as the service name when applicable.
+The Windows service reports `Running` only after it binds to the listen address.
+If the bind fails, the service reports a startup error.
 
 `httpserver.WithRequestLoggingAndRecovery` logs each request. It returns 500
 when a handler panics before beginning its response; a panic after a response

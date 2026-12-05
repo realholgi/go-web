@@ -27,3 +27,19 @@ jobs:
 
       - name: Run tests
         run: go test ./...
+
+  test-windows-httpserver:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run HTTP server tests
+        run: go test ./httpserver
