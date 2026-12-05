@@ -77,9 +77,11 @@ mux.HandleFunc("POST /settings", sameorigin.Require(updateSettings))
 
 `sameorigin.Require` accepts a matching `Origin` header, or a matching
 `Referer` header when `Origin` is absent; otherwise it returns 403. It compares
-the request scheme and host. For TLS-terminating proxies, it honors
-`X-Forwarded-Proto`; configure the proxy to remove client-supplied values before
-forwarding requests.
+the transport scheme, hostname, and effective port, and ignores forwarded
+headers. When migrating a TLS-terminating proxy deployment, use
+`sameorigin.RequireBehindTrustedProxy` instead. Use it only if clients cannot
+reach the backend directly and the proxy replaces `X-Forwarded-Proto` rather
+than forwarding a client-supplied value.
 
 ## Base paths
 
