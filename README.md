@@ -62,10 +62,14 @@ platforms. On Windows, it detects the service manager and uses
 `go-web-example` as the service name when applicable.
 The Windows service reports `Running` only after it binds to the listen address.
 If the bind fails, the service reports a startup error.
+On Windows service stop, or on `SIGINT` or `SIGTERM` on Unix, the server allows
+up to five seconds for active HTTP requests to finish. If the deadline expires,
+it closes active HTTP connections and reports a failure.
 
-`httpserver.WithRequestLoggingAndRecovery` logs each request. It returns 500
-when a handler panics before beginning its response; a panic after a response
-has begun is re-raised so the server terminates the broken response.
+`httpserver.WithRequestLoggingAndRecovery` logs paths without query strings.
+For an unexpected panic it logs the type and stack, not the panic value. It
+returns 500 if the response has not started; otherwise it aborts the response.
+An explicit `http.ErrAbortHandler` always aborts the response.
 
 ## Same-origin protection
 

@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"time"
 
 	"golang.org/x/sys/windows/svc"
 )
@@ -42,10 +41,11 @@ func (s *service) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 			switch request.Cmd {
 			case svc.Stop, svc.Shutdown:
 				status <- svc.Status{State: svc.StopPending}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 				defer cancel()
-				if err := s.server.Shutdown(ctx); err != nil {
-					log.Printf("shutdown: %v", err)
+				if err := shutdownServer(ctx, s.server); err != nil {
+					log.Printf("forced server shutdown: %v", err)
+					return true, 1
 				}
 				return false, 0
 			}

@@ -1,8 +1,12 @@
 package httpserver
 
 import (
+	"bufio"
+	"errors"
 	"log"
+	"net"
 	"net/http"
+	"runtime/debug"
 	"time"
 )
 
@@ -14,32 +18,34 @@ func WithRequestLoggingAndRecovery(next http.Handler) http.Handler {
 		path := requestPath(r)
 
 		defer func() {
-			var panicValue any
-			abortResponse := false
-			if recovered := recover(); recovered != nil {
-				log.Printf("panic method=%s path=%q remote=%q value=%v", r.Method, path, r.RemoteAddr, recovered)
-				if !recorder.wroteHeader {
+			recovered := recover()
+			abortResponse := recovered == http.ErrAbortHandler || (recovered != nil && (recorder.wroteHeader || recorder.hijacked))
+			if recovered != nil && recovered != http.ErrAbortHandler {
+				log.Printf("panic method=%s path=%q remote=%q type=%T\n%s", r.Method, path, r.RemoteAddr, recovered, debug.Stack())
+				if !abortResponse {
 					http.Error(recorder, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-				} else {
-					panicValue = recovered
-					abortResponse = true
 				}
+			}
+			status := recorder.Status()
+			if (abortResponse || recorder.hijacked) && !recorder.wroteHeader {
+				status = 0
 			}
 			log.Printf(
 				"access method=%s path=%q status=%d bytes=%d duration=%s remote=%q",
 				r.Method,
 				path,
-				recorder.Status(),
+				status,
 				recorder.bytesWritten,
 				time.Since(start),
 				r.RemoteAddr,
 			)
 			if abortResponse {
-				panic(panicValue)
+				// net/http will abort the response without logging the original panic again.
+				panic(http.ErrAbortHandler)
 			}
 		}()
 
-		next.ServeHTTP(recorder, r)
+		next.ServeHTTP(recorder.withOptionalInterfaces(), r)
 	})
 }
 
@@ -48,6 +54,49 @@ type responseRecorder struct {
 	status       int
 	bytesWritten int
 	wroteHeader  bool
+	hijacked     bool
+}
+
+func (r *responseRecorder) withOptionalInterfaces() http.ResponseWriter {
+	_, flush := r.ResponseWriter.(http.Flusher)
+	hijacker, hijack := r.ResponseWriter.(http.Hijacker)
+	switch {
+	case flush && hijack:
+		return struct {
+			*responseRecorder
+			http.Flusher
+			http.Hijacker
+		}{r, recorderFlusher{r}, recorderHijacker{r, hijacker}}
+	case flush:
+		return struct {
+			*responseRecorder
+			http.Flusher
+		}{r, recorderFlusher{r}}
+	case hijack:
+		return struct {
+			*responseRecorder
+			http.Hijacker
+		}{r, recorderHijacker{r, hijacker}}
+	default:
+		return r
+	}
+}
+
+type recorderFlusher struct{ recorder *responseRecorder }
+
+func (f recorderFlusher) Flush() { _ = f.recorder.FlushError() }
+
+type recorderHijacker struct {
+	recorder *responseRecorder
+	hijacker http.Hijacker
+}
+
+func (h recorderHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := h.hijacker.Hijack()
+	if err == nil {
+		h.recorder.hijacked = true
+	}
+	return conn, rw, err
 }
 
 func (r *responseRecorder) WriteHeader(status int) {
@@ -71,6 +120,15 @@ func (r *responseRecorder) Write(data []byte) (int, error) {
 	return n, err
 }
 
+func (r *responseRecorder) FlushError() error {
+	err := http.NewResponseController(r.ResponseWriter).Flush()
+	// A supported flush can commit the response even if sending it fails.
+	if !errors.Is(err, http.ErrNotSupported) {
+		r.wroteHeader = true
+	}
+	return err
+}
+
 func (r *responseRecorder) Status() int {
 	if r.status == 0 {
 		return http.StatusOK
@@ -86,8 +144,5 @@ func requestPath(r *http.Request) string {
 	if r.URL == nil {
 		return ""
 	}
-	if path := r.URL.RequestURI(); path != "" {
-		return path
-	}
-	return r.URL.Path
+	return r.URL.EscapedPath()
 }
