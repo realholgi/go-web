@@ -1,9 +1,9 @@
 # go-web
 
-`go-web` provides small HTTP server helpers: a standard server configuration,
-request logging and panic recovery middleware, Windows service support,
-same-origin protection for state-changing routes, and embedded shared HTML
-template rendering.
+`go-web` provides default settings for HTTP servers and supports Windows
+services. Its middleware logs requests and recovers from panics. It also
+checks the origin of requests that change state and renders pages from
+embedded shared HTML templates.
 
 ## Installation
 
@@ -15,27 +15,34 @@ go get github.com/realholgi/go-web
 
 | Package | Purpose |
 | --- | --- |
-| `httpserver` | Configures HTTP server timeouts, logs requests, recovers panics, and integrates with the Windows service manager. |
-| `sameorigin` | Rejects cross-origin state-changing browser requests. |
+| `httpserver` | Sets HTTP server timeouts, logs requests, recovers from panics, and supports the Windows service manager. |
+| `sameorigin` | Rejects cross-origin browser requests that change state. |
 | `basepath` | Builds URLs and mounts an application below a path prefix. |
 | `render` | Renders application templates with the shared layout and serves shared static assets. |
+| `pwa` | Builds an optional web app manifest for an online application. |
 
 ## Runnable example
 
-The example assembles a `ServeMux`, protects its state-changing route, then adds
-request logging and panic recovery. It listens only on `127.0.0.1:8080`:
+The example serves an installable page. It checks the origin of requests to
+the route that changes settings. It also logs requests and recovers from
+panics.
+
+Start the example. It listens only on `127.0.0.1:8080`.
 
 ```sh
 go run ./example
 ```
 
-In another terminal, verify the public route and the origin check:
+In another terminal, check the page, the manifest, and the origin check:
 
 ```sh
 curl -i http://127.0.0.1:8080/
 # HTTP/1.1 200 OK
 # ...
-# go-web example is running
+# ... <h1>go-web example is running</h1> ...
+
+curl -i http://127.0.0.1:8080/manifest.webmanifest
+# Content-Type: application/manifest+json
 
 curl -i -X POST http://127.0.0.1:8080/settings
 # HTTP/1.1 403 Forbidden
@@ -45,52 +52,51 @@ curl -i -X POST -H 'Origin: http://127.0.0.1:8080' \
 # HTTP/1.1 204 No Content
 ```
 
-The full source is [`example/main.go`](example/main.go):
-
-```go
-mux := http.NewServeMux()
-mux.HandleFunc("GET /{$}", home)
-mux.HandleFunc("POST /settings", sameorigin.Require(updateSettings))
-
-handler := httpserver.WithRequestLoggingAndRecovery(mux)
-httpserver.Run("127.0.0.1:8080", handler, "go-web-example")
-```
+[`example/main.go`](example/main.go) shows how to set up the server.
 
 `httpserver.NewServer` applies read-header, read, write, and idle timeouts.
-`httpserver.Run` uses that configuration and runs directly on non-Windows
-platforms. On Windows, it detects the service manager and uses
-`go-web-example` as the service name when applicable.
-The Windows service reports `Running` only after it binds to the listen address.
-If the bind fails, the service reports a startup error.
-On Windows service stop, or on `SIGINT` or `SIGTERM` on Unix, the server allows
-up to five seconds for active HTTP requests to finish. If the deadline expires,
-it closes active HTTP connections and reports a failure.
+`httpserver.Run` uses these timeouts. It runs the server directly on systems
+other than Windows. On Windows, it detects the service manager. If it runs as
+a service, it uses `go-web-example` as the service name.
+
+The Windows service reports `Running` only after it binds to the listen
+address. If the bind fails, the service reports a startup error.
+
+When the Windows service stops, the server gives active HTTP requests up to
+five seconds to finish. On Unix, `SIGINT` and `SIGTERM` start the same
+shutdown. If time runs out, the server closes active HTTP connections and
+reports a failure.
 
 `httpserver.WithRequestLoggingAndRecovery` logs paths without query strings.
-For an unexpected panic it logs the type and stack, not the panic value. It
-returns 500 if the response has not started; otherwise it aborts the response.
+If an unexpected panic occurs, the middleware logs the type and stack. It
+omits the panic value. If the response has not started, it returns 500.
+Otherwise, it aborts the response.
 An explicit `http.ErrAbortHandler` always aborts the response.
 
 ## Same-origin protection
 
-Wrap each state-changing `http.HandlerFunc` that is reachable from a browser:
+If a browser can reach a `http.HandlerFunc` that changes state, wrap it:
 
 ```go
 mux.HandleFunc("POST /settings", sameorigin.Require(updateSettings))
 ```
 
-`sameorigin.Require` accepts a matching `Origin` header, or a matching
-`Referer` header when `Origin` is absent; otherwise it returns 403. It compares
-the transport scheme, hostname, and effective port, and ignores forwarded
-headers. When migrating a TLS-terminating proxy deployment, use
-`sameorigin.RequireBehindTrustedProxy` instead. Use it only if clients cannot
-reach the backend directly and the proxy replaces `X-Forwarded-Proto` rather
-than forwarding a client-supplied value.
+`sameorigin.Require` checks the `Origin` header. If `Origin` is absent, it
+checks the `Referer` header. It returns 403 if neither check finds a match.
+It compares the transport scheme, hostname, and effective port. It ignores
+forwarded headers.
+
+If you migrate to a proxy that terminates TLS, use
+`sameorigin.RequireBehindTrustedProxy` only when both conditions apply:
+
+- Clients cannot reach the backend directly.
+- The proxy sets `X-Forwarded-Proto` itself. It does not forward the value
+  from the client.
 
 ## Base paths
 
-Use `basepath.Builder` to keep redirects and template URLs correct when an
-application is mounted below a path:
+If you mount an app under a path, use `basepath.Builder` to build its
+redirects and template URLs:
 
 ```go
 app := http.NewServeMux()
@@ -104,18 +110,21 @@ handler := basepath.Mount(
 )
 ```
 
-`Mount` strips `/app` before dispatching to `app`. Pass the same base path to
-the renderer so its `url` function and `Redirect` method generate `/app/...`
-URLs.
-Base paths are literal paths, not route patterns; their segments may be
-URL-escaped.
+`Mount` strips `/app` before it passes the request to `app`. Pass the same
+base path to the renderer. Its `url` function and `Redirect` method then
+generate `/app/...` URLs.
+
+Base paths are literal paths. Do not use route patterns. You can URL-escape
+the path segments.
 
 ## Templates and static assets
 
-`render.New` parses `render/base.html`, your `templates/chrome.html`, and a
-requested page template (`templates/<name>`). The page templates are cached
-after their first successful parse. `templates/chrome.html` must define
-`home_url`, `navigation`, `navbar_right`, and `app_styles`.
+`render.New` sets up the renderer. The renderer parses `render/base.html`,
+`templates/chrome.html`, and the requested page template (`templates/<name>`).
+It caches each page template after the first successful parse.
+
+Define `home_url`, `navigation`, `navbar_right`, and `app_styles` in
+`templates/chrome.html`.
 
 ```go
 renderer := render.New(templateFS, render.Config{
@@ -143,12 +152,14 @@ In `templates/home.html`, put the page body inside the `content` block:
 {{end}}
 ```
 
-`RequestFuncs` can provide response-specific template functions. They replace
-functions of the same name while rendering without mutating the cached template.
-The renderer supplies `url`, which turns an application-relative target into a
-URL below `BasePath`.
+Use `RequestFuncs` to supply template functions for one response. During
+rendering, these functions replace ones with the same name. The renderer
+does not change the cached template.
 
-The `template.HTML` values shown above must contain only trusted, application-controlled HTML.
+Use the renderer's `url` function to build a URL under `BasePath` from a
+target relative to the app.
+
+Pass only trusted HTML that your app controls as `template.HTML` values.
 
 Serve static assets through the same application mux:
 
@@ -159,14 +170,74 @@ app.Handle(
 )
 ```
 
-`appFS` must contain a `static` directory, and the files it serves must
-implement `io.Seeker` (as they do with `embed.FS` or `os.DirFS`). Application
-files take precedence over the shared assets embedded below `render/static`.
+Include a `static` directory in `appFS`. The files that `appFS` serves must
+implement `io.Seeker`. This includes files from `embed.FS` or `os.DirFS`.
+If both the app and `render/static` have a file at the same path, the
+handler serves the app's file.
+
+## Optional PWA support
+
+Set `render.Config.PWA` to enable PWA support. If `PWA: nil`, the renderer
+omits PWA metadata. `ManifestHandler` returns 404.
+
+```go
+// cfg is the render.Config you pass to render.New.
+cfg.PWA = &pwa.Config{
+	CompanyShortName: "Example",
+	Icon192:          "/static/icon-192.png",
+	Icon512:          "/static/icon-512.png",
+	MaskableIcon512:  "/static/icon-maskable-512.png",
+	AppleTouchIcon:   "/static/apple-touch-icon.png",
+}
+
+// Register on the application mux, before calling basepath.Mount.
+app.Handle("GET "+pwa.ManifestPath, renderer.ManifestHandler())
+```
+
+The manifest uses the `appTitle` and `brandColor` functions from the
+renderer configuration. These functions must return stable values when you
+create the renderer. `RequestFuncs` does not affect the manifest.
+
+`CompanyShortName` adds a prefix to the manifest's `name`. It leaves
+`short_name` and the visible brand unchanged. Set `Name` or `ShortName` to
+override the corresponding value. The default `Lang` is `de`. The default
+`BackgroundColor` is `#ffffff`. Set `Favicon` to add an icon for browser tabs.
+
+Embed the app's PNGs and serve them with `render.StaticHandler`. Supply these
+images:
+
+- Regular icons at 192×192 and 512×512.
+- A separate 512×512 maskable icon. Keep its artwork inside the safe zone.
+- A 180×180 Apple touch icon.
+
+Use paths relative to the app. Percent-encode reserved characters in filenames.
+
+The install URL, scope, and ID use the normalized public mount path with a
+trailing slash. At the origin root, they use `/`. Keep the mount path the
+same to preserve the install identity. If you mount the PWA at `/app`, use
+`basepath.New("/app", true)`. Redirect `/app` to `/app/` to keep links to
+the app root in scope.
+
+If apps share an origin, give each app a different mount path. The manifest
+URLs do not include a hostname or scheme.
+
+For local development, use loopback HTTP. If you use a reverse proxy, use
+HTTPS on its public side. Set the renderer's base path to the public mount
+path. Route manifest and static requests through the proxy.
+
+The app remains responsible for its CSP and same-origin checks. If you
+restrict `manifest-src` or `img-src`, allow the same-origin manifest and
+icons. Keep the existing script policy.
+
+PWA support does not add a service worker, offline storage, background sync,
+or write retries. If the browser offers an install action, use it.
+See [browser verification](testdata/browser/README.md) for the automated
+Chromium checks.
 
 ## Dependencies
 
 The Go module uses `golang.org/x/sys v0.50.0` for Windows service support.
-Shared static assets vendor Bootstrap `5.3.9`, including its bundled JavaScript.
+The shared static assets include Bootstrap `5.3.9` and its bundled JavaScript.
 
 ## License
 

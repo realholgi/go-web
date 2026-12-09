@@ -4,6 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{block "title" .}}{{appTitle}}{{end}}</title>
+{{with webAppManifest}}<link rel="manifest" href="{{.ManifestURL}}">
+<meta name="theme-color" content="{{.ThemeColor}}">
+{{if .AppleTouchIcon}}<link rel="apple-touch-icon" sizes="180x180" href="{{.AppleTouchIcon}}">
+{{end}}{{if .Favicon}}<link rel="icon" href="{{.Favicon}}">
+{{end}}{{end -}}
 <link href="{{url "/static/shared/bootstrap/bootstrap.min.css"}}" rel="stylesheet">
 <style>
 :root { --brand: {{brandColor}}; }

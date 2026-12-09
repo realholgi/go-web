@@ -9,8 +9,10 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	texttemplate "text/template"
 
 	"github.com/realholgi/go-web/basepath"
+	"github.com/realholgi/go-web/pwa"
 )
 
 //go:embed base.html
@@ -22,6 +24,7 @@ type Config struct {
 	BasePath     basepath.Builder
 	Funcs        template.FuncMap
 	RequestFuncs func(http.ResponseWriter) template.FuncMap
+	PWA          *pwa.Config
 }
 
 // Renderer parses each page template once and safely reuses it across requests.
@@ -30,17 +33,45 @@ type Renderer struct {
 	basePath      basepath.Builder
 	funcs         template.FuncMap
 	requestFuncs  func(http.ResponseWriter) template.FuncMap
+	webApp        *pwa.App
 	templateCache sync.Map
 }
 
 // New creates a renderer for application templates rooted at templates/chrome.html.
 func New(templateFS fs.FS, cfg Config) *Renderer {
+	mount := basepath.New(cfg.BasePath.BasePath, cfg.BasePath.RootTrailingSlash)
+	var webApp *pwa.App
+	if cfg.PWA != nil {
+		webApp = pwa.New(*cfg.PWA, mount.BasePath,
+			pwaBranding(cfg.Funcs, "appTitle"), pwaBranding(cfg.Funcs, "brandColor"))
+	}
 	return &Renderer{
 		templateFS:   templateFS,
-		basePath:     basepath.New(cfg.BasePath.BasePath, cfg.BasePath.RootTrailingSlash),
+		basePath:     mount,
 		funcs:        cloneFuncs(cfg.Funcs),
 		requestFuncs: cfg.RequestFuncs,
+		webApp:       webApp,
 	}
+}
+
+// pwaBranding evaluates the same configured functions as the HTML templates,
+// without HTML escaping or per-request overrides.
+func pwaBranding(funcs template.FuncMap, name string) string {
+	t := texttemplate.Must(texttemplate.New(name).Funcs(texttemplate.FuncMap(funcs)).Parse("{{" + name + "}}"))
+	var value bytes.Buffer
+	if err := t.Execute(&value, nil); err != nil {
+		panic(err)
+	}
+	return value.String()
+}
+
+// ManifestHandler serves install metadata, or returns 404 if PWA is disabled.
+// Register it for GET at pwa.ManifestPath on the application mux.
+func (r *Renderer) ManifestHandler() http.Handler {
+	if r.webApp == nil {
+		return http.NotFoundHandler()
+	}
+	return r.webApp
 }
 
 // BasePath returns the normalized application mount path.
@@ -64,6 +95,7 @@ func (r *Renderer) Render(w http.ResponseWriter, name string, data any) {
 	if !ok {
 		funcs := cloneFuncs(r.funcs)
 		funcs["url"] = r.AppURL
+		funcs["webAppManifest"] = func() *pwa.App { return r.webApp }
 		parsed, err := parseTemplate(funcs, r.templateFS, name)
 		if err != nil {
 			serverError(w, err, "render parse "+name)

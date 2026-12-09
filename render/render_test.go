@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"github.com/realholgi/go-web/basepath"
+	"github.com/realholgi/go-web/pwa"
 )
 
 const chrome = `{{define "home_url"}}{{url "/"}}{{end}}
@@ -78,13 +79,66 @@ func TestRenderUsesSharedBaseAndApplicationChrome(t *testing.T) {
 			t.Errorf("rendered page does not contain %q:\n%s", want, body)
 		}
 	}
-	for _, unwanted := range []string{"KGW", "Isotherm", "clientName"} {
+	for _, unwanted := range []string{"KGW", "Isotherm", "clientName", `rel="manifest"`, `rel="apple-touch-icon"`, `rel="icon"`, `name="theme-color"`} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("rendered page must not contain %q", unwanted)
 		}
 	}
 	if got := recorder.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", got)
+	}
+}
+
+func TestRendererPWA(t *testing.T) {
+	cfg := testConfig(`Reports & "Notes"`)
+	cfg.BasePath = basepath.New("/b ü/", false)
+	cfg.PWA = &pwa.Config{
+		CompanyShortName: "Example",
+		AppleTouchIcon:   "/static/apple.png?v=1&name=two",
+		Favicon:          "/static/favicon.png",
+	}
+	cfg.Funcs["brandColor"] = func() template.CSS { return "#123456" }
+	r := New(testFS(`{{define "content"}}Hello{{end}}`), cfg)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) { r.Render(w, "page.html", nil) })
+	mux.Handle("GET "+pwa.ManifestPath, r.ManifestHandler())
+	app := basepath.Mount(r.BasePath(), mux, nil, nil)
+
+	for path, wants := range map[string][]string{
+		"/b%20%C3%BC/": {
+			`<title>Reports &amp; &#34;Notes&#34;</title>`,
+			`<span>Reports &amp; &#34;Notes&#34;</span>`,
+			`alt="Example GmbH"`,
+			`<link rel="manifest" href="/b%20%C3%BC/manifest.webmanifest">`,
+			`<meta name="theme-color" content="#123456">`,
+			`<link rel="apple-touch-icon" sizes="180x180" href="/b%20%C3%BC/static/apple.png?v=1&amp;name=two">`,
+			`<link rel="icon" href="/b%20%C3%BC/static/favicon.png">`,
+		},
+		"/b%20%C3%BC/manifest.webmanifest": {
+			`"name":"Example Reports \u0026 \"Notes\""`,
+			`"short_name":"Reports \u0026 \"Notes\""`,
+			`"theme_color":"#123456"`,
+		},
+	} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: got %d", path, w.Code)
+		}
+		for _, want := range wants {
+			if !strings.Contains(w.Body.String(), want) {
+				t.Errorf("GET %s: missing %q in %s", path, want, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestRendererDisabledManifest(t *testing.T) {
+	r := New(testFS(``), Config{})
+	w := httptest.NewRecorder()
+	r.ManifestHandler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, pwa.ManifestPath, nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("disabled manifest returned %d, want 404", w.Code)
 	}
 }
 

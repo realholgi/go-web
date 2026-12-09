@@ -29,6 +29,12 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Run PWA browser checks
+        timeout-minutes: 2
+        env:
+          CHROME: google-chrome
+        run: node testdata/browser/check.mjs
+
   test-windows-httpserver:
     runs-on: windows-latest
 
