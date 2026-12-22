@@ -133,6 +133,18 @@ func TestRendererPWA(t *testing.T) {
 	}
 }
 
+func TestRendererProtectedManifest(t *testing.T) {
+	cfg := testConfig("Example")
+	cfg.PWA = &pwa.Config{ManifestUseCredentials: true}
+	r := New(testFS(`{{define "content"}}Hello{{end}}`), cfg)
+	w := httptest.NewRecorder()
+	r.Render(w, "page.html", nil)
+	want := `<link rel="manifest" href="/app/manifest.webmanifest" crossorigin="use-credentials">`
+	if !strings.Contains(w.Body.String(), want) {
+		t.Errorf("missing %q in %s", want, w.Body.String())
+	}
+}
+
 func TestRendererDisabledManifest(t *testing.T) {
 	r := New(testFS(``), Config{})
 	w := httptest.NewRecorder()

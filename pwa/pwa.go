@@ -14,25 +14,27 @@ const ManifestPath = "/manifest.webmanifest"
 // Config configures install metadata. Icon paths are relative to the application
 // root and may start with a slash. Supply PNGs at the indicated dimensions.
 type Config struct {
-	Name             string // Defaults to AppTitle, prefixed with CompanyShortName if set.
-	CompanyShortName string
-	ShortName        string // Defaults to AppTitle without the company prefix.
-	Lang             string // Defaults to de.
-	BackgroundColor  string // Defaults to white.
-	Icon192          string
-	Icon512          string
-	MaskableIcon512  string
-	AppleTouchIcon   string // 180×180 PNG.
-	Favicon          string // Optional browser tab icon.
+	Name                   string // Defaults to AppTitle, prefixed with CompanyShortName if set.
+	CompanyShortName       string
+	ShortName              string // Defaults to AppTitle without the company prefix.
+	Lang                   string // Defaults to de.
+	BackgroundColor        string // Defaults to white.
+	Icon192                string
+	Icon512                string
+	MaskableIcon512        string
+	AppleTouchIcon         string // 180×180 PNG.
+	Favicon                string // Optional browser tab icon.
+	ManifestUseCredentials bool   // Include credentials when fetching a protected manifest.
 }
 
 // App provides the manifest response and metadata for the HTML head.
 type App struct {
-	ManifestURL    string
-	ThemeColor     string
-	AppleTouchIcon string
-	Favicon        string
-	manifest       []byte
+	ManifestURL            string
+	ManifestUseCredentials bool
+	ThemeColor             string
+	AppleTouchIcon         string
+	Favicon                string
+	manifest               []byte
 }
 
 type icon struct {
@@ -80,7 +82,10 @@ func New(cfg Config, mount, appTitle, brandColor string) *App {
 		Lang: orDefault(cfg.Lang, "de"), Display: "standalone", ThemeColor: brandColor,
 		BackgroundColor: orDefault(cfg.BackgroundColor, "#ffffff"), Icons: icons,
 	})
-	app := &App{ManifestURL: urls.URL(ManifestPath), ThemeColor: brandColor, manifest: manifest}
+	app := &App{
+		ManifestURL: urls.URL(ManifestPath), ManifestUseCredentials: cfg.ManifestUseCredentials,
+		ThemeColor: brandColor, manifest: manifest,
+	}
 	if cfg.AppleTouchIcon != "" {
 		app.AppleTouchIcon = urls.URL(cfg.AppleTouchIcon)
 	}
