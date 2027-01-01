@@ -85,7 +85,11 @@ func testWindowsServiceStop(t *testing.T, duringStartup bool) {
 			}
 			client <- err
 		}()
-		awaitServiceTest(t, ctx, entered, "active request")
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("request did not reach the handler")
+		}
 	}
 
 	sendStop := func() {
