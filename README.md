@@ -236,7 +236,7 @@ Chromium checks.
 
 ## Dependencies
 
-The Go module uses `golang.org/x/sys v0.50.0` for Windows service support.
+The Go module uses `golang.org/x/sys v0.51.0` for Windows service support.
 The shared static assets include Bootstrap `5.3.9` and its bundled JavaScript.
 
 ## License
