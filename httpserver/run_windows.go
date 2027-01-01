@@ -40,14 +40,32 @@ func (s *service) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 			}
 			switch request.Cmd {
 			case svc.Stop, svc.Shutdown:
-				status <- svc.Status{State: svc.StopPending}
-				ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-				defer cancel()
-				if err := shutdownServer(ctx, s.server); err != nil {
-					log.Printf("forced server shutdown: %v", err)
+				status <- svc.Status{State: svc.StopPending, WaitHint: uint32(shutdownTimeout.Milliseconds())}
+				if err := s.drain(requests, serveErr); err != nil {
+					log.Printf("server shutdown: %v", err)
 					return true, 1
 				}
 				return false, 0
+			}
+		}
+	}
+}
+
+func (s *service) drain(requests <-chan svc.ChangeRequest, serveErr <-chan error) error {
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		done <- drainServer(ctx, s.server, serveErr)
+	}()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case _, ok := <-requests:
+			// Keep the dispatcher responsive without restarting the drain.
+			if !ok {
+				requests = nil
 			}
 		}
 	}

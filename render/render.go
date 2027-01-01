@@ -27,14 +27,18 @@ type Config struct {
 	PWA          *pwa.Config
 }
 
-// Renderer parses each page template once and safely reuses it across requests.
+// Renderer reuses each valid page template across requests.
 type Renderer struct {
 	templateFS    fs.FS
 	basePath      basepath.Builder
 	funcs         template.FuncMap
 	requestFuncs  func(http.ResponseWriter) template.FuncMap
 	webApp        *pwa.App
-	templateCache sync.Map
+	templateCache sync.Map // name -> *templateEntry
+}
+
+type templateEntry struct {
+	load func() (*template.Template, error)
 }
 
 // New creates a renderer for application templates rooted at templates/chrome.html.
@@ -91,19 +95,23 @@ func (r *Renderer) Redirect(w http.ResponseWriter, req *http.Request, target str
 
 // Render renders name using the shared base template, templates/chrome.html, and templates/name.
 func (r *Renderer) Render(w http.ResponseWriter, name string, data any) {
-	cachedValue, ok := r.templateCache.Load(name)
+	value, ok := r.templateCache.Load(name)
 	if !ok {
-		funcs := cloneFuncs(r.funcs)
-		funcs["url"] = r.AppURL
-		funcs["webAppManifest"] = func() *pwa.App { return r.webApp }
-		parsed, err := parseTemplate(funcs, r.templateFS, name)
-		if err != nil {
-			serverError(w, err, "render parse "+name)
-			return
-		}
-		cachedValue, _ = r.templateCache.LoadOrStore(name, parsed)
+		entry := &templateEntry{load: sync.OnceValues(func() (*template.Template, error) {
+			funcs := cloneFuncs(r.funcs)
+			funcs["url"] = r.AppURL
+			funcs["webAppManifest"] = func() *pwa.App { return r.webApp }
+			return parseTemplate(funcs, r.templateFS, name)
+		})}
+		value, _ = r.templateCache.LoadOrStore(name, entry)
 	}
-	cached := cachedValue.(*template.Template)
+	entry := value.(*templateEntry)
+	cached, err := entry.load()
+	if err != nil {
+		r.templateCache.CompareAndDelete(name, entry)
+		serverError(w, err, "render parse "+name)
+		return
+	}
 
 	if r.requestFuncs != nil {
 		// Executing the cached template would prevent later requests from cloning it.
@@ -117,6 +125,11 @@ func (r *Renderer) Render(w http.ResponseWriter, name string, data any) {
 
 	var buf bytes.Buffer
 	if err := cached.ExecuteTemplate(&buf, "base", data); err != nil {
+		// Contextual escaping runs lazily. Unlike a request's execution error,
+		// a direct *template.Error means the parsed page itself cannot be used.
+		if _, invalid := err.(*template.Error); invalid {
+			r.templateCache.CompareAndDelete(name, entry)
+		}
 		serverError(w, err, "render template "+name)
 		return
 	}

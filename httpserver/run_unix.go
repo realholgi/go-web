@@ -35,7 +35,7 @@ func Run(addr string, handler http.Handler, _ string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := shutdownServer(ctx, server); err != nil {
-		log.Fatalf("forced server shutdown: %v", err)
+	if err := drainServer(ctx, server, done); err != nil {
+		log.Fatalf("server shutdown: %v", err)
 	}
 }

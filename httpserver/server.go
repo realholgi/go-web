@@ -27,3 +27,12 @@ func shutdownServer(ctx context.Context, server *http.Server) error {
 	}
 	return nil
 }
+
+func drainServer(ctx context.Context, server *http.Server, serveErr <-chan error) error {
+	err := shutdownServer(ctx, server)
+	// Shutdown can finish before Serve has taken ownership of the listener.
+	if serveErr := <-serveErr; !errors.Is(serveErr, http.ErrServerClosed) {
+		return errors.Join(err, serveErr)
+	}
+	return err
+}

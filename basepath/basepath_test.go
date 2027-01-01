@@ -33,6 +33,14 @@ func TestBuilderURL(t *testing.T) {
 		{New("/app", false), "/items#x/../y", "/app/items#x/../y"},
 		{New("/app", false), "../items/", "/app/items/"},
 		{New("/", false), "/items/?", "/items/?"},
+		{New("/app", false), "/%2e%2e/admin", "/app/admin"},
+		{New("/app", false), "/.%2e/admin", "/app/admin"},
+		{New("/app", false), "/%2E./admin", "/app/admin"},
+		{New("/app", false), "/items/%2e", "/app/items/"},
+		{New("/app", false), "/items/detail/.%2E?x=1#notes", "/app/items/?x=1#notes"},
+		{New("/app", false), "/items/%2e%2e", "/app/"},
+		{New("/", false), "/%2e", "/"},
+		{New("/app", false), "/items/%252e", "/app/items/%252e"},
 	} {
 		if got := test.builder.URL(test.target); got != test.want {
 			t.Errorf("URL(%q) = %q, want %q", test.target, got, test.want)

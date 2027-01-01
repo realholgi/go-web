@@ -128,6 +128,21 @@ async function check(http, https) {
       }
     }
   }
+  for (const [path, link, active, current] of [
+    ['/two/%69tems', '#items-nav', true, 'page'],
+    ['/two/%69tems/detail', '#items-nav', true, null],
+    ['/two/bytes/%ff%78%2fleaf', '#bytes-nav', true, 'page'],
+    ['/two/bytes/%ff%78%2fleaf/detail', '#bytes-nav', true, null],
+    ['/two/bytes/%ff%78/leaf', '#bytes-nav', false, null],
+    ['/two/bytes/%fe%78%2fleaf', '#bytes-nav', false, null],
+  ]) {
+    await navigate(https + path);
+    const csp = await js(`fetch(location.href).then(r => r.headers.get('Content-Security-Policy'))`);
+    assert.match(csp, /(?:^|; )script-src 'self' 'sha256-[^']+'/);
+    assert.ok(!csp.includes("'unsafe-inline'"));
+    assert.equal(await js(`${node(link)}.classList.contains('active')`), active, path);
+    assert.equal(await js(`${node(link)}.getAttribute('aria-current')`), current, path);
+  }
   assert.deepEqual(security, []);
   assert.deepEqual(errors, []);
 }

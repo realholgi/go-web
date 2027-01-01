@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"testing/fstest"
 
 	"github.com/realholgi/go-web/basepath"
 	"github.com/realholgi/go-web/pwa"
@@ -21,6 +23,14 @@ import (
 
 func main() {
 	assets := os.DirFS(os.Args[1])
+	chrome, err := fs.ReadFile(assets, "templates/chrome.html")
+	if err != nil {
+		panic(err)
+	}
+	chrome = []byte(strings.Replace(string(chrome), `{{define "navigation"}}{{end}}`, `{{define "navigation"}}
+<li><a id="items-nav" class="nav-link" href="{{url "/items"}}">Items</a></li>
+<li><a id="bytes-nav" class="nav-link" href="{{url "/bytes/%FFx%2Fleaf"}}">Bytes</a></li>
+{{end}}`, 1))
 	root := http.NewServeMux()
 	for _, app := range []struct {
 		mount string
@@ -32,7 +42,7 @@ func main() {
 	} {
 		mount := basepath.New(app.mount, true)
 		mux := http.NewServeMux()
-		r := render.New(assets, render.Config{
+		r := render.New(fixtureFS{base: assets, chrome: chrome}, render.Config{
 			BasePath: mount, PWA: app.pwa,
 			Funcs: template.FuncMap{
 				"appTitle":         func() string { return "Browser fixture" },
@@ -55,11 +65,15 @@ func main() {
 			"; style-src 'self'" + hashes(html, `(?s)<style>(.*?)</style>`) +
 			"; style-src-attr 'unsafe-hashes'" + hashes(html, ` style="([^"]*)"`) +
 			"; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'"
-		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		page := func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Security-Policy", csp)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, html)
-		})
+		}
+		mux.HandleFunc("GET /{$}", page)
+		mux.HandleFunc("GET /items", page)
+		mux.HandleFunc("GET /items/", page)
+		mux.HandleFunc("GET /bytes/", page)
 		mux.Handle("GET /static/", http.StripPrefix("/static/", render.StaticHandler(assets)))
 		mounted := basepath.Mount(app.mount, mux, nil, nil)
 		root.Handle(mount.URL("/"), mounted)
@@ -75,6 +89,18 @@ func main() {
 	pin := sha256.Sum256(proxy.Certificate().RawSubjectPublicKeyInfo)
 	fmt.Println(backend.URL, proxy.URL, base64.StdEncoding.EncodeToString(pin[:]))
 	_, _ = os.Stdin.Read(make([]byte, 1))
+}
+
+type fixtureFS struct {
+	base   fs.FS
+	chrome []byte
+}
+
+func (f fixtureFS) Open(name string) (fs.File, error) {
+	if name == "templates/chrome.html" {
+		return (fstest.MapFS{name: &fstest.MapFile{Data: f.chrome}}).Open(name)
+	}
+	return f.base.Open(name)
 }
 
 func hashes(source, pattern string) string {

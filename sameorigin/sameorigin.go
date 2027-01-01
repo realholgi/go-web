@@ -29,18 +29,20 @@ func require(next http.HandlerFunc, scheme func(*http.Request) string) http.Hand
 }
 
 func requestMatches(r *http.Request, scheme string) bool {
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		return matchesRequestOrigin(origin, scheme, r.Host)
+	if origins := r.Header.Values("Origin"); len(origins) != 0 {
+		return len(origins) == 1 && matchesRequestOrigin(origins[0], scheme, r.Host, true)
 	}
-	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
-		return matchesRequestOrigin(referer, scheme, r.Host)
-	}
-	return false
+	referers := r.Header.Values("Referer")
+	return len(referers) == 1 && matchesRequestOrigin(referers[0], scheme, r.Host, false)
 }
 
-func matchesRequestOrigin(raw, scheme, host string) bool {
+func matchesRequestOrigin(raw, scheme, host string, originOnly bool) bool {
+	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || !strings.EqualFold(u.Scheme, scheme) {
+	if err != nil || u.Hostname() == "" || u.User != nil || !strings.EqualFold(u.Scheme, scheme) {
+		return false
+	}
+	if strings.Contains(raw, "#") || (originOnly && (u.Path != "" || strings.Contains(raw, "?"))) {
 		return false
 	}
 	request := url.URL{Host: host}

@@ -1,12 +1,17 @@
 package render
 
 import (
+	"fmt"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/realholgi/go-web/basepath"
 	"github.com/realholgi/go-web/pwa"
@@ -89,6 +94,41 @@ func TestRenderUsesSharedBaseAndApplicationChrome(t *testing.T) {
 	}
 }
 
+func TestRenderRetriesParseFailure(t *testing.T) {
+	files := testFS(`{{define "content"}}Hello{{end}}`)
+	delete(files, "templates/chrome.html")
+	renderer := New(files, testConfig("Example"))
+	first := httptest.NewRecorder()
+	renderer.Render(first, "page.html", nil)
+	if first.Code != http.StatusInternalServerError {
+		t.Fatalf("initial status = %d, want 500", first.Code)
+	}
+	files["templates/chrome.html"] = &fstest.MapFile{Data: []byte(chrome)}
+	second := httptest.NewRecorder()
+	renderer.Render(second, "page.html", nil)
+	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), "Hello") {
+		t.Fatalf("retry status = %d, body = %q", second.Code, second.Body.String())
+	}
+}
+
+func TestRenderRetriesInvalidTemplateAfterCorrection(t *testing.T) {
+	const invalid = `{{define "content"}}<a {{if .}}href='{{else}}title='{{end}}{{.}}'>Link</a>{{end}}`
+	files := testFS(invalid)
+	renderer := New(files, testConfig("Example"))
+	first := httptest.NewRecorder()
+	renderer.Render(first, "page.html", "different contexts")
+	if first.Code != http.StatusInternalServerError || first.Body.String() != "Internal Server Error\n" {
+		t.Fatalf("first render = (%d, %q), want a clean 500", first.Code, first.Body.String())
+	}
+
+	files["templates/page.html"] = &fstest.MapFile{Data: []byte(`{{define "content"}}<main>Repaired page</main>{{end}}`)}
+	retry := httptest.NewRecorder()
+	renderer.Render(retry, "page.html", nil)
+	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), "<main>Repaired page</main>") {
+		t.Fatalf("retry = (%d, %q), want the repaired page", retry.Code, retry.Body.String())
+	}
+}
+
 func TestRendererPWA(t *testing.T) {
 	cfg := testConfig(`Reports & "Notes"`)
 	cfg.BasePath = basepath.New("/b ü/", false)
@@ -165,6 +205,74 @@ func TestRenderUsesDefaultTitle(t *testing.T) {
 	if body := recorder.Body.String(); !strings.Contains(body, "<title>Example</title>") {
 		t.Errorf("rendered page does not contain the default title:\n%s", body)
 	}
+}
+
+func TestRenderConcurrentFirstUse(t *testing.T) {
+	release := make(chan struct{})
+	files := &gatedPageFS{
+		FS:        testFS(`{{define "content"}}<main>Request {{.}}</main>{{end}}`),
+		release:   release,
+		reading:   make(chan struct{}),
+		duplicate: make(chan struct{}),
+	}
+	renderer := New(files, testConfig("Example"))
+	var wg, ready sync.WaitGroup
+	render := func(i int) {
+		recorder := httptest.NewRecorder()
+		renderer.Render(recorder, "page.html", i)
+		want := fmt.Sprintf("<main>Request %d</main>", i)
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), want) {
+			t.Errorf("render %d: status = %d, body = %q", i, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	wg.Go(func() { render(0) })
+	select {
+	case <-files.reading:
+	case <-time.After(time.Second):
+		close(release)
+		wg.Wait()
+		t.Fatal("first render did not reach the page read")
+	}
+	for i := 1; i < 8; i++ {
+		ready.Add(1)
+		wg.Go(func() {
+			ready.Done()
+			render(i)
+		})
+	}
+	ready.Wait()
+	// Hold the first parse open while the other callers enter Render.
+	select {
+	case <-files.duplicate:
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+	if got := files.reads.Load(); got != 1 {
+		t.Errorf("concurrent renders read page.html %d times, want 1", got)
+	}
+}
+
+type gatedPageFS struct {
+	fs.FS
+	release   <-chan struct{}
+	reading   chan struct{}
+	duplicate chan struct{}
+	reads     atomic.Int32
+}
+
+func (f *gatedPageFS) ReadFile(name string) ([]byte, error) {
+	if name == "templates/page.html" {
+		switch f.reads.Add(1) {
+		case 1:
+			close(f.reading)
+		case 2:
+			close(f.duplicate)
+		}
+		<-f.release
+	}
+	return fs.ReadFile(f.FS, name)
 }
 
 func TestRenderUsesRequestFunctionsWithoutLeakingValues(t *testing.T) {

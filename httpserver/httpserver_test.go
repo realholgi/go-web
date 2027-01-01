@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -233,6 +235,86 @@ func TestWithRequestLoggingAndRecoveryPreservesAbortBeforeWrite(t *testing.T) {
 		}
 	}()
 	handler.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, "/", nil))
+}
+
+func TestDrainServerWaitsForServeToObserveShutdown(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	synctest.Test(t, func(t *testing.T) {
+		server := NewServer(listener.Addr().String(), http.NotFoundHandler())
+		start, served := make(chan struct{}), make(chan error, 1)
+		drained := make(chan error, 1)
+		go func() {
+			<-start
+			served <- server.Serve(listener)
+		}()
+		go func() { drained <- drainServer(context.Background(), server, served) }()
+
+		// With Serve still gated, only the join should keep the drain blocked.
+		synctest.Wait()
+		select {
+		case err := <-drained:
+			t.Errorf("drain returned before Serve started: %v", err)
+		default:
+		}
+		close(start)
+		if !t.Failed() {
+			if err := <-drained; err != nil {
+				t.Fatal(err)
+			}
+			if err := listener.Close(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("listener was not closed by shutdown: %v", err)
+			}
+		}
+	})
+}
+
+func TestWithRequestLoggingAndRecoveryAbortsAndClosesHijackedConnection(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	if err := clientConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	handler := WithRequestLoggingAndRecovery(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		panic("after hijack")
+	}))
+	writer := unwrapWriter{&testHijackWriter{ResponseWriter: httptest.NewRecorder(), conn: serverConn}}
+	logs := captureLogs(t, func() {
+		defer func() {
+			if recovered := recover(); recovered != http.ErrAbortHandler {
+				t.Errorf("panic = %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		handler.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, "/", nil))
+	})
+	if !strings.Contains(logs, "status=0") {
+		t.Fatalf("hijacked response was logged as committed: %q", logs)
+	}
+	var b [1]byte
+	if n, err := clientConn.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("read after hijack panic = (%d, %v), want EOF", n, err)
+	}
+}
+
+type unwrapWriter struct{ http.ResponseWriter }
+
+func (w unwrapWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type testHijackWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *testHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
 
 func TestWithRequestLoggingAndRecoveryPreservesWriterCapabilities(t *testing.T) {

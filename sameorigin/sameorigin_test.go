@@ -70,6 +70,42 @@ func TestRequire(t *testing.T) {
 			status: http.StatusForbidden,
 		},
 		{
+			name:   "rejects origin path",
+			setup:  func(r *http.Request) { r.Header.Set("Origin", "http://example.test/other") },
+			status: http.StatusForbidden,
+		},
+		{
+			name:   "rejects origin query",
+			setup:  func(r *http.Request) { r.Header.Set("Origin", "http://example.test?x=1") },
+			status: http.StatusForbidden,
+		},
+		{
+			name:   "rejects origin fragment",
+			setup:  func(r *http.Request) { r.Header.Set("Origin", "http://example.test#x") },
+			status: http.StatusForbidden,
+		},
+		{
+			name:   "rejects credentials",
+			setup:  func(r *http.Request) { r.Header.Set("Origin", "http://user@example.test") },
+			status: http.StatusForbidden,
+		},
+		{
+			name: "rejects duplicate origin",
+			setup: func(r *http.Request) {
+				r.Header.Add("Origin", "http://example.test")
+				r.Header.Add("Origin", "http://evil.test")
+			},
+			status: http.StatusForbidden,
+		},
+		{
+			name: "rejects duplicate referer",
+			setup: func(r *http.Request) {
+				r.Header.Add("Referer", "http://example.test/form")
+				r.Header.Add("Referer", "http://evil.test/form")
+			},
+			status: http.StatusForbidden,
+		},
+		{
 			name:   "rejects missing headers",
 			setup:  func(*http.Request) {},
 			status: http.StatusForbidden,

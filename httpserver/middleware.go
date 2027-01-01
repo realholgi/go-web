@@ -19,7 +19,7 @@ func WithRequestLoggingAndRecovery(next http.Handler) http.Handler {
 
 		defer func() {
 			recovered := recover()
-			abortResponse := recovered == http.ErrAbortHandler || (recovered != nil && (recorder.wroteHeader || recorder.hijacked))
+			abortResponse := recovered == http.ErrAbortHandler || (recovered != nil && (recorder.wroteHeader || recorder.hijacked != nil))
 			if recovered != nil && recovered != http.ErrAbortHandler {
 				log.Printf("panic method=%s path=%q remote=%q type=%T\n%s", r.Method, path, r.RemoteAddr, recovered, debug.Stack())
 				if !abortResponse {
@@ -27,7 +27,7 @@ func WithRequestLoggingAndRecovery(next http.Handler) http.Handler {
 				}
 			}
 			status := recorder.Status()
-			if (abortResponse || recorder.hijacked) && !recorder.wroteHeader {
+			if (abortResponse || recorder.hijacked != nil) && !recorder.wroteHeader {
 				status = 0
 			}
 			log.Printf(
@@ -40,7 +40,10 @@ func WithRequestLoggingAndRecovery(next http.Handler) http.Handler {
 				r.RemoteAddr,
 			)
 			if abortResponse {
-				// net/http will abort the response without logging the original panic again.
+				if recorder.hijacked != nil {
+					// net/http no longer owns the connection.
+					_ = recorder.hijacked.Close()
+				}
 				panic(http.ErrAbortHandler)
 			}
 		}()
@@ -54,14 +57,14 @@ type responseRecorder struct {
 	status       int
 	bytesWritten int
 	wroteHeader  bool
-	hijacked     bool
+	hijacked     net.Conn
 }
 
 func (r *responseRecorder) withOptionalInterfaces() http.ResponseWriter {
 	_, flush := r.ResponseWriter.(http.Flusher)
-	hijacker, hijack := r.ResponseWriter.(http.Hijacker)
+	hijacker := findHijacker(r.ResponseWriter)
 	switch {
-	case flush && hijack:
+	case flush && hijacker != nil:
 		return struct {
 			*responseRecorder
 			http.Flusher
@@ -72,13 +75,26 @@ func (r *responseRecorder) withOptionalInterfaces() http.ResponseWriter {
 			*responseRecorder
 			http.Flusher
 		}{r, recorderFlusher{r}}
-	case hijack:
+	case hijacker != nil:
 		return struct {
 			*responseRecorder
 			http.Hijacker
 		}{r, recorderHijacker{r, hijacker}}
 	default:
 		return r
+	}
+}
+
+func findHijacker(w http.ResponseWriter) http.Hijacker {
+	for {
+		switch writer := w.(type) {
+		case http.Hijacker:
+			return writer
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = writer.Unwrap()
+		default:
+			return nil
+		}
 	}
 }
 
@@ -94,7 +110,7 @@ type recorderHijacker struct {
 func (h recorderHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := h.hijacker.Hijack()
 	if err == nil {
-		h.recorder.hijacked = true
+		h.recorder.hijacked = conn
 	}
 	return conn, rw, err
 }

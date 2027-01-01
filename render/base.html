@@ -58,10 +58,18 @@ thead.table-dark th { background-color: var(--brand); }
 {{changelogModal}}
 <script>
 (function () {
-  var path = location.pathname.replace(/\/+$/, '');
+  function route(path) {
+    // Match path bytes like the router does, without decoding slashes or requiring UTF-8.
+    return path.replace(/\/+$/, '').replace(/%([0-9a-f]{2})|[^/%]+|%/gi, function (part, hex) {
+      if (hex === undefined) return encodeURIComponent(part);
+      var ascii = encodeURIComponent(String.fromCharCode(parseInt(hex, 16)));
+      return ascii.length === 1 ? ascii : part.toUpperCase();
+    });
+  }
+  var path = route(location.pathname);
   document.querySelectorAll('.navbar-nav a.nav-link[href]').forEach(function (a) {
     if (a.origin !== location.origin) return;
-    var href = a.pathname.replace(/\/+$/, '');
+    var href = route(a.pathname);
     var current = href === path;
     if (current) a.setAttribute('aria-current', 'page');
     var active = current || (a.dataset.exact !== '1' && href !== '' && path.startsWith(href + '/'));

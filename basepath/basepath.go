@@ -55,19 +55,43 @@ func (b Builder) URL(target string) string {
 	if i := strings.IndexAny(target, "?#"); i >= 0 {
 		target, suffix = target[:i], target[i:]
 	}
-	clean := Normalize(target)
+	clean, encodedDirectory := cleanTarget(target)
 	base := b.BasePath
 	if base == "/" {
 		base = ""
 	}
 	if clean == "/" {
-		if base != "" && !b.RootTrailingSlash {
+		if base != "" && !b.RootTrailingSlash && !encodedDirectory {
 			clean = ""
 		}
-	} else if strings.HasSuffix(target, "/") {
+	} else if encodedDirectory || strings.HasSuffix(target, "/") {
 		clean += "/"
 	}
 	return base + clean + suffix
+}
+
+var escapePathSeparators = strings.NewReplacer("\\", "%5C", "\t", "%09", "\r", "%0D", "\n", "%0A")
+
+func cleanTarget(target string) (path string, encodedDirectory bool) {
+	if strings.ContainsAny(target, "\\\t\r\n") {
+		target = escapePathSeparators.Replace(target)
+	}
+	if strings.Contains(target, "%2e") || strings.Contains(target, "%2E") {
+		segments := strings.Split(target, "/")
+		for i, segment := range segments {
+			if len(segment) < 3 || len(segment) > 6 {
+				continue
+			}
+			// Browsers also treat percent-encoded dots as path navigation.
+			if decoded, _ := url.PathUnescape(segment); decoded == "." || decoded == ".." {
+				segments[i] = decoded
+				// A terminal encoded dot segment also implies a trailing slash.
+				encodedDirectory = i == len(segments)-1
+			}
+		}
+		target = strings.Join(segments, "/")
+	}
+	return Normalize(target), encodedDirectory
 }
 
 // Redirect redirects to an application-relative target.
